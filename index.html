@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<title>現代空戰：天劍行動</title>
+<style>
+body { margin: 0; padding: 0; background-color: #000510; /* 深藍色夜空 */ color: #AADDFF; font-family: 'Courier New', Courier, monospace; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; user-select: none; }
+/* 數位雷達風格的畫布 */
+canvas { background-color: #000A1A; border: 2px solid #004488; cursor: crosshair; }
+</style>
+</head>
+<body oncontextmenu="return false;">
+<canvas id="gameCanvas" width="480" height="700"></canvas>
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let gameState = 0; let score = 0; let level = 1; let hp = 5; let transitionTimer = 0;
+
+// 飛彈系統變數
+let missileCount = 0; // 飛彈不需要連擊集氣，改用時間冷卻
+let missileCooldown = 0;
+let lockedEnemy = null; // 當前滑鼠鎖定的敵人
+
+let mouseX = canvas.width/2, mouseY = 0;
+const keys = {ArrowUp:false, ArrowDown:false, ArrowLeft:false, ArrowRight:false, w:false, a:false, s:false, d:false, " ":false};
+
+const player = {
+x: canvas.width / 2, y: canvas.height - 80, width: 35, height: 45, speed: 7,
+// 【核心改動：飛機不再跟隨滑鼠轉向，永遠向前】
+update: function() {
+if ((keys.ArrowUp || keys.w) && this.y - this.height/2 > 0) this.y -= this.speed;
+if ((keys.ArrowDown || keys.s) && this.y + this.height/2 < canvas.height) this.y += this.speed;
+if ((keys.ArrowLeft || keys.a) && this.x - this.width/2 > 0) this.x -= this.speed;
+if ((keys.ArrowRight || keys.d) && this.x + this.width/2 < canvas.width) this.x += this.speed;
+
+// 飛彈冷卻
+if (missileCooldown > 0) missileCooldown--;
+else if (missileCount < 2) { missileCount++; missileCooldown = 150; } // 2.5秒生成一枚
+},
+draw: function() {
+ctx.save(); ctx.translate(this.x, this.y);
+// 繪製現代隱形戰機形狀 (灰藍色)
+ctx.fillStyle = "#336699"; ctx.beginPath();
+ctx.moveTo(0, -this.height/2); // 機鼻
+ctx.lineTo(this.width/2, this.height/2); ctx.lineTo(0, this.height/3); ctx.lineTo(-this.width/2, this.height/2);
+ctx.closePath(); ctx.fill();
+// 數位高光
+ctx.strokeStyle = "#00FFFF"; ctx.lineWidth = 1; ctx.stroke();
+ctx.restore();
+},
+shoot: function() {
+// 【攻擊改動：雙側機砲】
+// 發射兩條平行的極快雷射
+bullets.push({x: this.x - 10, y: this.y - 10, width: 3, height: 20, speed: 20, type: 'laser' });
+bullets.push({x: this.x + 10, y: this.y - 10, width: 3, height: 20, speed: 20, type: 'laser' });
+},
+fireMissile: function() {
+// 【核心改動：追蹤飛彈】
+if (missileCount > 0 && lockedEnemy && lockedEnemy.hp > 0) {
+missileCount--;
+// 一次發射兩枚
+bullets.push({
+x: this.x - 15, y: this.y,
+width: 8, height: 18,
+speed: 8, angle: -Math.PI/2, // 初始向上
+type: 'missile', target: lockedEnemy, life: 200, turnSpeed: 0.1
+});
+bullets.push({
+x: this.x + 15, y: this.y,
+width: 8, height: 18,
+speed: 8, angle: -Math.PI/2,
+type: 'missile', target: lockedEnemy, life: 200, turnSpeed: 0.1
+});
+}
+}
+};
+
+const bossConfigs = [
+{ maxHp: 60, speedX: 3.0, speedY: 0.2, color: "#8B0000", name: "空中堡壘" },
+{ maxHp: 100, speedX: 4.0, speedY: 0.3, color: "#AAAAAA", name: "無人機母艦" },
+{ maxHp: 150, speedX: 5.0, speedY: 0.4, color: "#00FF00", name: "軌道光束炮" }
+];
+const boss = { active: false, index: 0, x: canvas.width/2, y: -100, width: 200, height: 90, hp: 50, maxHp: 50, speedX: 3.0, speedY: 0.2, color: "#8B0000" };
+
+function initBoss(index) {
+let cfg = bossConfigs[index]; boss.active = true; boss.index = index; boss.maxHp = cfg.maxHp; boss.hp = cfg.maxHp;
+boss.speedX = cfg.speedX; boss.speedY = cfg.speedY; boss.color = cfg.color; boss.x = canvas.width / 2; boss.y = -100; bullets = []; lockedEnemy = null;
+}
+
+window.addEventListener('mousemove', (e) => {
+let rect = canvas.getBoundingClientRect();
+mouseX = e.clientX - rect.left; mouseY = e.clientY - rect.top;
+});
+
+canvas.addEventListener('mousedown', (e) => {
+if (gameState === 1) {
+if (e.button === 0) player.shoot();
+if (e.button === 2) player.fireMissile(); // 右鍵發射追蹤飛彈
+}
+});
+
+window.addEventListener('keydown', (e) => {
+if (gameState === 1) {
+if (e.key === " " && !keys[" "]) player.shoot();
+if (e.key === "c" && !keys["c"]) player.fireMissile();
+}
+if (keys.hasOwnProperty(e.key)) keys[e.key] = true;
+if (e.key === "Enter") if (gameState === 0 || gameState === 2 || gameState === 4) startGame();
+});
+window.addEventListener('keyup', (e) => { if(keys.hasOwnProperty(e.key) || e.key === " ") keys[e.key] = false; });
+
+let bullets = [], enemies = [];
+
+function spawnEnemy() {
+if (level === 3 || enemies.length >= 2) return;
+let spawnRate = level === 1 ? 0.015 : 0.02;
+if (Math.random() < spawnRate) {
+let size = Math.random() * 10 + 40;
+let type = 1; if (level >= 2 && Math.random() < 0.4) type = 2;
+let startX = Math.random() * (canvas.width - size * 2) + size;
+let enemySpeed = Math.random() * 1.5 + 2.0;
+enemies.push({ x: startX, startX: startX, y: -size, width: size, height: size, speed: enemySpeed, type: type, angle: 0, hp: level === 1 ? 1 : 2 });
+}
+}
+
+function drawEnemy(e, isLocked) {
+ctx.save();
+ctx.beginPath();
+if (e.type === 1) { ctx.fillStyle = "#88AAFF"; ctx.rect(e.x - e.width/2, e.y - e.height/2, e.width, e.height); } // 藍色無人機
+else if (e.type === 2) { ctx.fillStyle = "#AA88FF"; ctx.moveTo(e.x, e.y - e.height/2); ctx.lineTo(e.x + e.width/2, e.y); ctx.lineTo(e.x - e.width/2, e.y); ctx.closePath(); } // 三角形怪
+ctx.fill();
+
+// 【UI 亮點：鎖定框】
+if (isLocked) {
+ctx.strokeStyle = "#FF3333"; ctx.lineWidth = 2;
+ctx.strokeRect(e.x - e.width/2 - 5, e.y - e.height/2 - 5, e.width + 10, e.height + 10);
+// 畫四個角
+ctx.beginPath();
+// 左上
+ctx.moveTo(e.x - e.width/2 - 5, e.y - e.height/2 + 5); ctx.lineTo(e.x - e.width/2 - 5, e.y - e.height/2 - 5); ctx.lineTo(e.x - e.width/2 + 5, e.y - e.height/2 - 5);
+// 右上
+ctx.moveTo(e.x + e.width/2 + 5, e.y - e.height/2 + 5); ctx.lineTo(e.x + e.width/2 + 5, e.y - e.height/2 - 5); ctx.lineTo(e.x + e.width/2 - 5, e.y - e.height/2 - 5);
+// 左下
+ctx.moveTo(e.x - e.width/2 - 5, e.y + e.height/2 - 5); ctx.lineTo(e.x - e.width/2 - 5, e.y + e.height/2 + 5); ctx.lineTo(e.x - e.width/2 + 5, e.y + e.height/2 + 5);
+// 右下
+ctx.moveTo(e.x + e.width/2 + 5, e.y + e.height/2 - 5); ctx.lineTo(e.x + e.width/2 + 5, e.y + e.height/2 + 5); ctx.lineTo(e.x + e.width/2 - 5, e.y + e.height/2 + 5);
+ctx.stroke();
+}
+ctx.restore();
+}
+
+function isColliding(r1, r2) { return r1.x - r1.width/2 < r2.x + r2.width/2 && r1.x + r1.width/2 > r2.x - r2.width/2 && r1.y - r1.height/2 < r2.y + r2.height/2 && r1.y + r1.height/2 > r2.y - r2.height/2; }
+
+// 【UI 亮點：滑鼠鎖定判定】滑鼠是否在敵人身上
+function isMouseOver(ex, ey, ew, eh) { return mouseX > ex - ew/2 && mouseX < ex + ew/2 && mouseY > ey - eh/2 && mouseY < ey + eh/2; }
+
+function startGame() { gameState = 1; score = 0; level = 1; hp = 5; missileCount = 0; missileCooldown = 0; lockedEnemy = null; player.x = canvas.width/2; player.y = canvas.height-80; bullets = []; enemies = []; boss.active = false; }
+
+function checkLevelProgress() {
+if (level === 1 && score >= 50) { level=2; gameState=3; transitionTimer=100; bullets=[]; enemies=[]; lockedEnemy=null; }
+else if (level === 2 && score >= 100) { level=3; gameState=3; transitionTimer=120; bullets=[]; enemies=[]; initBoss(0); }
+}
+
+function gameLoop() {
+ctx.fillStyle = "#000A1A"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+if (gameState === 0) {
+ctx.fillStyle="#AADDFF"; ctx.textAlign="center"; ctx.font="35px sans-serif"; ctx.fillText("現代空戰：天劍行動", canvas.width/2, canvas.height/2-20);
+ctx.font="18px sans-serif"; ctx.fillText("按下 [Enter] 開始瞄準", canvas.width/2, canvas.height/2+30);
+ctx.fillText("左鍵機砲雷射 | 滑鼠瞄準敵人框線鎖定", canvas.width/2, canvas.height/2 + 70);
+ctx.fillText("鎖定後按右鍵發射追蹤飛彈", canvas.width/2, canvas.height/2 + 95);
+}
+else if (gameState === 1) {
+player.update(); player.draw(); spawnEnemy();
+
+// 處理子彈與飛彈
+for (let i = bullets.length - 1; i >= 0; i--) {
+let b = bullets[i];
+if (b.type === 'laser') {
+b.y -= b.speed;
+ctx.fillStyle = "#00FFFF"; ctx.fillRect(b.x-b.width/2, b.y-b.height/2, b.width, b.height);
+}
+else if (b.type === 'missile') {
+b.life--;
+if (b.life <= 0 || !b.target || b.target.hp <= 0) { bullets.splice(i, 1); continue; }
+
+// 【核心改動：追蹤邏輯數學】計算轉向角度
+let targetAngle = Math.atan2(b.target.y - b.y, b.target.x - b.x);
+let angleDiff = targetAngle - b.angle;
+// 確保角度差在 -PI 到 PI 之間
+while (angleDiff > Math.PI) angleDiff -= Math.PI*2;
+while (angleDiff < -Math.PI) angleDiff += Math.PI*2;
+// 緩慢轉向
+if (angleDiff > 0) b.angle += Math.min(b.turnSpeed, angleDiff);
+else b.angle -= Math.min(b.turnSpeed, -angleDiff);
+
+// 移動
+b.x += Math.cos(b.angle) * b.speed; b.y += Math.sin(b.angle) * b.speed;
+// 加速
+b.speed += 0.05;
+
+// 畫飛彈
+ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.angle + Math.PI/2);
+ctx.fillStyle = "#FFFFFF"; ctx.fillRect(-b.width/2, -b.height/2, b.width, b.height);
+// 飛彈尾焰
+ctx.fillStyle = "#FFDD00"; ctx.fillRect(-b.width/4, b.height/2, b.width/2, 10);
+ctx.restore();
+}
+
+if (b.x < -50 || b.x > canvas.width+50 || b.y < -50 || b.y > canvas.height+50) bullets.splice(i, 1);
+}
+
+// 處理小怪與鎖定
+if (level < 3) {
+lockedEnemy = null; // 重置鎖定
+for (let i = enemies.length - 1; i >= 0; i--) {
+let e = enemies[i];
+if (e.type === 1) e.y += e.speed;
+else if (e.type === 2) { e.y += e.speed; e.x = e.startX + Math.sin(e.y * 0.02) * 80; }
+
+// 【UI 亮點：檢查鎖定】
+if (isMouseOver(e.x, e.y, e.width, e.height)) { lockedEnemy = e; }
+drawEnemy(e, (lockedEnemy === e));
+
+if (isColliding(player, e)) { hp--; enemies.splice(i, 1); lockedEnemy=null; if (hp <= 0) gameState = 2; continue; }
+
+let enemyDestroyed = false;
+for (let j = bullets.length - 1; j >= 0; j--) {
+if (isColliding(bullets[j], e)) {
+if (bullets[j].type === 'missile') { e.hp -= 5; bullets.splice(j, 1); } // 飛彈巨大傷害
+else { e.hp -= 1; bullets.splice(j, 1); }
+
+if (e.hp <= 0) { enemies.splice(i, 1); score += 10; checkLevelProgress(); lockedEnemy=null; enemyDestroyed = true; break; }
+}
+}
+if (enemyDestroyed) continue;
+if (e.y > canvas.height + e.height / 2) { hp--; enemies.splice(i, 1); lockedEnemy=null; if (hp <= 0) gameState = 2; }
+}
+}
+
+// 第三關：Boss 戰邏輯
+if (level === 3 && boss.active) {
+// Boss 只在上方移動
+boss.x += boss.speedX; boss.y += boss.speedY;
+if (boss.x - boss.width/2 < 10 || boss.x + boss.width/2 > canvas.width-10) boss.speedX *= -1;
+if (boss.y > 150 || boss.y < 80) boss.speedY *= -1;
+
+// 【UI 亮點：檢查 Boss 鎖定】
+if (isMouseOver(boss.x, boss.y, boss.width, boss.height)) { lockedEnemy = boss; }
+
+ctx.fillStyle = boss.color;
+ctx.fillRect(boss.x - boss.width/2, boss.y - boss.height/2, boss.width, boss.height);
+// 數位邊框
+ctx.strokeStyle = (lockedEnemy === boss) ? "#FF3333" : "#00FFFF"; ctx.lineWidth = (lockedEnemy === boss) ? 3 : 1; ctx.strokeRect(boss.x - boss.width/2, boss.y - boss.height/2, boss.width, boss.height);
+
+ctx.fillStyle = "#550000"; ctx.fillRect(boss.x - boss.width/2, boss.y - boss.height/2 - 20, boss.width, 10);
+ctx.fillStyle = "#00FF00"; ctx.fillRect(boss.x - boss.width/2, boss.y - boss.height/2 - 20, boss.width * (boss.hp / boss.maxHp), 10);
+
+for (let j = bullets.length - 1; j >= 0; j--) {
+if (isColliding(bullets[j], boss)) {
+if (bullets[j].type === 'missile') boss.hp -= 8; // 飛彈打 Boss
+else boss.hp -= 1;
+bullets.splice(j, 1); score += 5;
+if (boss.hp <= 0) { handleBossDeath(); break; }
+}
+}
+if (isColliding(player, boss)) { hp = 0; gameState = 2; }
+}
+
+ctx.fillStyle="#AADDFF"; ctx.textAlign="left"; ctx.font="20px sans-serif";
+ctx.fillText("戰功: "+score, 15, 30);
+ctx.fillText(level === 3 ? "目標: BOSS" : "區域: "+level, 15, 55);
+ctx.fillStyle="#FF4444"; ctx.fillText("機體HP: "+hp, 15, 80);
+ctx.fillStyle="#FFFFFF"; ctx.fillText("天劍飛彈 (右鍵): " + missileCount, 15, 115);
+ctx.fillStyle="#00FFFF"; ctx.textAlign="right";
+ctx.fillText(lockedEnemy ? "LOCKED" : "NO TARGET", canvas.width - 15, 30); // 顯示鎖定狀態
+}
+else if (gameState === 3) {
+ctx.fillStyle="#AADDFF"; ctx.textAlign="center"; ctx.font="30px sans-serif";
+ctx.fillText(level === 3 ? "WARNING: STRATEGIC TARGET!" : "AREA CLEARED!", canvas.width/2, canvas.height/2-20);
+ctx.fillStyle= level === 3 ? "#FF0000" : "#AADDFF";
+ctx.font="20px sans-serif"; ctx.fillText(level === 3 ? "發現敵方空中要塞！" : "準備進入區域 "+level, canvas.width/2, canvas.height/2+20);
+transitionTimer--; if(transitionTimer <= 0) {gameState = 1; player.x=canvas.width/2; player.y=canvas.height-80;}
+}
+else if (gameState === 2) {
+ctx.fillStyle="#FF4444"; ctx.textAlign="center"; ctx.font="40px sans-serif"; ctx.fillText("機體已被擊墜", canvas.width/2, canvas.height/2-20);
+ctx.fillStyle="#AADDFF"; ctx.font="20px sans-serif"; ctx.fillText("最終戰功: "+score, canvas.width/2, canvas.height/2+30);
+ctx.fillText("按下 [Enter] 重新起飛", canvas.width/2, canvas.height/2+70);
+}
+else if (gameState === 4) {
+ctx.fillStyle="#00FFFF"; ctx.textAlign="center"; ctx.font="40px sans-serif"; ctx.fillText("任務完成！", canvas.width/2, canvas.height/2-20);
+ctx.fillStyle="#AADDFF"; ctx.font="20px sans-serif"; ctx.fillText("敵方要塞已被摧毀！", canvas.width/2, canvas.height/2+30);
+ctx.fillText("最終戰功: "+score, canvas.width/2, canvas.height/2 + 65);
+ctx.fillText("按下 [Enter] 再次挑戰", canvas.width/2, canvas.height/2 + 105);
+}
+requestAnimationFrame(gameLoop);
+}
+
+function handleBossDeath() {
+score += 50;
+if (boss.index < 2) { initBoss(boss.index + 1); }
+else { boss.active = false; score = Math.max(score + 100, 350); gameState = 4; }
+}
+
+gameLoop();
+</script>
+</body>
+</html>
